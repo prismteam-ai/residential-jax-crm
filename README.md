@@ -15,21 +15,25 @@ The CRM supports the full acquisition workflow: discovery → qualification → 
 ## Acceptance Criteria
 
 ### Core Data & Geography
+
 - Center the experience on Jacksonville / Duval County, Florida, consuming property, permit, ownership, location/coordinate, and related records produced by the continuous Duval County Oracle pipeline.
 - Support map display of Duval parcels / properties with key attributes (parcel ID / RE#, address, owner, assessed value, ownership history signals, roof-age indicators where available, coordinates).
 - Preserve source provenance for all displayed records.
 
 ### Search & Criteria Matching
+
 - Allow users to define and save target acquisition criteria (examples: ownership duration > N years, roof age > 15 years, specific geographic bounds or neighborhoods, assessed-value bands, water-view or transit proximity signals where available from the pipeline, and optional distressed signals).
 - Support quick interactive search: map radius or polygon, attribute filters, and natural-language queries via a RAG / agent interface (e.g., “show distressed residential properties in Arlington with roofs older than 15 years that have not sold in 10+ years”).
 - Surface matching properties in both map and list views with clear ranking or match-score rationale.
 
 ### Proactive Notifications
+
 - Enable saved searches / criteria sets that run against the continuous Duval pipeline on an ongoing basis.
 - Proactively notify the user (in-app alerts and/or mocked email / push) when new or updated properties match a saved criteria set.
 - Show notification history and the specific pipeline run / record change that triggered each alert.
 
 ### CRM Acquisition Workflow
+
 - Create and manage CRM records for properties, owners, and acquisition opportunities.
 - Track acquisition stages (e.g., Identified → Contacted → Negotiating → Under Contract → Closed / Dead).
 - Support mocked outreach channels (email, SMS, direct mail) with simulated lifecycle tracking (sent, delivered, replied, bounced, etc.).
@@ -37,17 +41,20 @@ The CRM supports the full acquisition workflow: discovery → qualification → 
 - Filter opportunities by criteria match strength, stage, geography, ownership signals, and (if implemented) court-data distress indicators.
 
 ### Optional Court-Data Enrichment
+
 - Optionally ingest or consume court-related public records (foreclosure filings, liens, probate, code-enforcement actions, etc.) relevant to Duval County residential properties.
 - Use court signals to enrich distress scoring and to surface additional candidate properties that may not yet appear in pure assessor / permit data.
 - Clearly attribute court-derived signals and preserve provenance.
 
 ### UX, Agent & Extensibility
+
 - Provide a clean map + list + detail UI for rapid review of candidates.
 - Support a RAG-backed agent for natural-language exploration of the Duval dataset and saved criteria results.
 - Export selected properties, owners, and opportunity records for downstream analysis or mailing.
 - Show (disabled / placeholder) sections for future expansion beyond the initial acquisition workflow (e.g., disposition, portfolio tracking, live messaging integrations).
 
 ### Demo & Integration Requirements
+
 - Demonstrate that the CRM is driven by real (or realistically mocked) continuous Duval pipeline data rather than a static one-time snapshot.
 - Demonstrate at least one end-to-end flow: define criteria → search → save criteria → simulate pipeline update → receive proactive notification → convert match into CRM opportunity → mock outreach → advance stage.
 - Confirm the candidate can operate the CRM without requiring Oracle to carry ongoing hosted-database cost beyond the existing Duval pipeline + DuckDB / Elephant IPFS pattern.
@@ -84,3 +91,84 @@ The CRM supports the full acquisition workflow: discovery → qualification → 
 - [Duval County Oracle Pipeline](https://github.com/prismteam-ai/oracle-property-intelligence-platform-pipeline-duval-fl) — continuous / incremental source of property, permit, ownership, and location data; publishes to Elephant IPFS.
 - [Soofi XYZ Team Kit](https://github.com/soofi-xyz/soofi-xyz-team-kit)
 - [Elephant Oracle Skills](https://github.com/elephant-xyz/skills)
+
+---
+
+# Implementation
+
+_Everything above is the assignment. Everything below is what was built for it._
+
+## Live
+
+|                                                                     |                                                     |
+| ------------------------------------------------------------------- | --------------------------------------------------- |
+| **CRM**                                                             | https://crm-web-production-32c5.up.railway.app      |
+| **Data source** (the Duval Oracle pipeline, a separate submission)  | https://oracle-web-production-1976.up.railway.app   |
+| **Guided demo** — the required end-to-end flow as twelve deep links | https://crm-web-production-32c5.up.railway.app/demo |
+
+Both are public. There is no login, no credential, and nothing to install.
+
+## The one idea
+
+This CRM stores **no Duval County property data**. Not one column. It keeps
+workspace state — saved criteria, alerts, opportunities, outreach, notes, tasks
+— and references properties by folio. Every property fact on every page is read
+live from the Oracle pipeline's MCP surface.
+
+That is not architectural tidiness; it is the thing that keeps the two systems
+from disagreeing. Roof age is derived from effective year built. Tenure falls
+back to the Florida assessment-cap differential for the ~87% of parcels with no
+recorded sale. "Waterfront" means proximity to a named water body, not a view.
+A CRM that read the published Parquet directly would have to re-implement all of
+that, and the first time either side moved a threshold the two would quietly
+start disagreeing about which properties are waterfront — with no error and no
+way to tell which was right.
+
+See [`docs/access-boundaries.md`](docs/access-boundaries.md) for how the
+boundary is enforced (one transport module, a runtime `fetch` guard, and a test
+that asserts the guard fires) and for its honest limits.
+
+## Running it
+
+```bash
+pnpm install
+pnpm --filter @jax-crm/web dev      # http://localhost:3000
+```
+
+| Variable            | Required          | Default             | What it does                                                                                                        |
+| ------------------- | ----------------- | ------------------- | ------------------------------------------------------------------------------------------------------------------- |
+| `ORACLE_MCP_URL`    | no                | the deployed Oracle | Where Duval data is read from. Point it at a local Oracle to develop against one.                                   |
+| `CRM_DATA_DIR`      | no                | `/data`             | Where the CRM's own DuckDB file lives. On Railway this is the mounted volume; locally, set it to anything writable. |
+| `ANTHROPIC_API_KEY` | for `/agent` only | —                   | The natural-language agent. Every other page works without it.                                                      |
+
+```bash
+pnpm test            # unit + integration; the live suite skips itself
+pnpm type-check
+pnpm format:check
+
+# The end-to-end suite talks to a real Oracle, so it is opt-in and refuses to
+# run against a store that already has data:
+ORACLE_MCP_URL=https://oracle-web-production-1976.up.railway.app/mcp \
+CRM_DATA_DIR=/tmp/crm-e2e pnpm --filter @jax-crm/web test
+```
+
+## Deployment
+
+A container built by GitHub Actions to GHCR, pulled by Railway, with a volume
+mounted at `/data`. [`railway.json`](railway.json) pins the deploy config —
+including `numReplicas: 1`, which
+[ADR 001](docs/architecture-decisions/001-no-hosted-database.md) depends on:
+the store is a single-writer file, and a second replica would diverge.
+
+## Design notes
+
+- **[ADR 001 — the CRM runs on a file, not a hosted database](docs/architecture-decisions/001-no-hosted-database.md).** What that buys, and what it costs, stated rather than hidden.
+- **[Access boundaries](docs/access-boundaries.md).** How Duval data is consumed, and why reaching around it would be worse than slower.
+
+## What is deliberately not built
+
+Court-data distress signals, disposition and portfolio tracking, and live
+messaging integrations. Each is marked on the dashboard with the reason it was
+cut rather than stubbed. Outreach is simulated end to end and labelled as such
+everywhere it renders; the per-channel lifecycles still differ, because a posted
+letter genuinely has no delivery receipt and cannot be "opened".
